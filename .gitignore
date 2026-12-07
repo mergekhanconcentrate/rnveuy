@@ -1,0 +1,15 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+out/
+third_party/
+app/debug.keystore
+.DS_Store
+*.apk
+*.zip
+*.class
+*.dex
+*.so
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+*.iml

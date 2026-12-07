@@ -1,0 +1,8 @@
+# One package per line. Matches the main process, pkg:subprocess and pkg.suffix.
+# Blank lines and # comments are ignored.
+
+com.google.android.gms
+com.android.chrome
+#com.android.vending
+#org.thoughtcrime.securesms
+#com.whatsapp

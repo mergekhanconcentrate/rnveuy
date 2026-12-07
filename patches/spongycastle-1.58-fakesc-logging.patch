@@ -1,0 +1,761 @@
+diff --git a/core/src/main/java/org/spongycastle/crypto/CipherKeyGenerator.java b/core/src/main/java/org/spongycastle/crypto/CipherKeyGenerator.java
+index 5377e73..81053dd 100644
+--- a/core/src/main/java/org/spongycastle/crypto/CipherKeyGenerator.java
++++ b/core/src/main/java/org/spongycastle/crypto/CipherKeyGenerator.java
+@@ -2,11 +2,16 @@
+ 
+ import java.security.SecureRandom;
+ 
++import org.spongycastle.util.FakeScLog;
++import org.slf4j.Logger;
++
+ /**
+  * The base class for symmetric, or secret, cipher key generators.
+  */
+ public class CipherKeyGenerator
+ {
++    private static final Logger logger = FakeScLog.loggerFor(CipherKeyGenerator.class);
++
+     protected SecureRandom  random;
+     protected int           strength;
+ 
+@@ -20,6 +25,8 @@ public void init(
+     {
+         this.random = param.getRandom();
+         this.strength = (param.getStrength() + 7) / 8;
++        logger.info("KeyGenerator:init requested strength(bits)=" + param.getStrength()
++                + " -> keysize(bytes)=" + this.strength);
+     }
+ 
+     /**
+@@ -33,6 +40,8 @@ public byte[] generateKey()
+ 
+         random.nextBytes(key);
+ 
++        logger.info("KeyGenerator:generateKey raw key bytes(hex)=" + FakeScLog.hex(key));
++
+         return key;
+     }
+ }
+diff --git a/core/src/main/java/org/spongycastle/crypto/agreement/ECDHBasicAgreement.java b/core/src/main/java/org/spongycastle/crypto/agreement/ECDHBasicAgreement.java
+index 52185c0..4349ed2 100644
+--- a/core/src/main/java/org/spongycastle/crypto/agreement/ECDHBasicAgreement.java
++++ b/core/src/main/java/org/spongycastle/crypto/agreement/ECDHBasicAgreement.java
+@@ -7,6 +7,8 @@
+ import org.spongycastle.crypto.params.ECPrivateKeyParameters;
+ import org.spongycastle.crypto.params.ECPublicKeyParameters;
+ import org.spongycastle.math.ec.ECPoint;
++import org.spongycastle.util.FakeScLog;
++import org.slf4j.Logger;
+ 
+ /**
+  * P1363 7.2.1 ECSVDP-DH
+@@ -25,12 +27,17 @@
+ public class ECDHBasicAgreement
+     implements BasicAgreement
+ {
++    private static final Logger logger = FakeScLog.loggerFor(ECDHBasicAgreement.class);
++
+     private ECPrivateKeyParameters key;
+ 
+     public void init(
+         CipherParameters key)
+     {
+         this.key = (ECPrivateKeyParameters)key;
++        logger.info("ECDH:init private scalar d(hex)="
++                + (this.key != null && this.key.getD() != null
++                        ? this.key.getD().toString(16) : "null"));
+     }
+ 
+     public int getFieldSize()
+@@ -54,6 +61,12 @@ public BigInteger calculateAgreement(
+             throw new IllegalStateException("Infinity is not a valid agreement value for ECDH");
+         }
+ 
+-        return P.getAffineXCoord().toBigInteger();
++        BigInteger agreed = P.getAffineXCoord().toBigInteger();
++
++        logger.info("ECDH:calculateAgreement peer public point Q=" + pub.getQ()
++                + " private scalar d(hex)=" + key.getD().toString(16)
++                + " shared secret x(hex)=" + (agreed != null ? agreed.toString(16) : "null"));
++
++        return agreed;
+     }
+ }
+diff --git a/core/src/main/java/org/spongycastle/crypto/macs/HMac.java b/core/src/main/java/org/spongycastle/crypto/macs/HMac.java
+index e7c0fe5..9c79cd0 100644
+--- a/core/src/main/java/org/spongycastle/crypto/macs/HMac.java
++++ b/core/src/main/java/org/spongycastle/crypto/macs/HMac.java
+@@ -7,8 +7,10 @@
+ import org.spongycastle.crypto.ExtendedDigest;
+ import org.spongycastle.crypto.Mac;
+ import org.spongycastle.crypto.params.KeyParameter;
++import org.spongycastle.util.FakeScLog;
+ import org.spongycastle.util.Integers;
+ import org.spongycastle.util.Memoable;
++import org.slf4j.Logger;
+ 
+ /**
+  * HMAC implementation based on RFC2104
+@@ -18,6 +20,8 @@
+ public class HMac
+     implements Mac
+ {
++    private static final Logger logger = FakeScLog.loggerFor(HMac.class);
++
+     private final static byte IPAD = (byte)0x36;
+     private final static byte OPAD = (byte)0x5C;
+ 
+@@ -114,6 +118,10 @@ public void init(
+         byte[] key = ((KeyParameter)params).getKey();
+         int keyLength = key.length;
+ 
++        logger.info("HMAC:Init key:" + FakeScLog.hex(key));
++        logger.info("HMAC:Init keylength:" + keyLength);
++        logger.info("HMAC:Init DigestSize:" + this.digestSize);
++
+         if (keyLength > blockLength)
+         {
+             digest.update(key, 0, keyLength);
+@@ -188,6 +196,9 @@ public int doFinal(
+ 
+         int len = digest.doFinal(out, outOff);
+ 
++        logger.info("HMAC:dofinal output:" + FakeScLog.hex(out));
++        logger.info("HMAC:dofinal outputoffset:" + outOff);
++
+         for (int i = blockLength; i < outputBuf.length; i++)
+         {
+             outputBuf[i] = 0;
+diff --git a/core/src/main/java/org/spongycastle/util/FakeScLog.java b/core/src/main/java/org/spongycastle/util/FakeScLog.java
+new file mode 100644
+index 0000000..4aedf16
+--- /dev/null
++++ b/core/src/main/java/org/spongycastle/util/FakeScLog.java
+@@ -0,0 +1,41 @@
++package org.spongycastle.util;
++
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++
++/**
++ * JcaCryptoTracer instrumentation helper. NOT part of upstream SpongyCastle.
++ *
++ * Every crypto class the tracer touches routes its material through here so the
++ * FAKESC slf4j binding can tag and colour it by kind. Centralised so the
++ * logging patch is one import plus call sites per class instead of a copied
++ * hex routine in each file.
++ */
++public final class FakeScLog
++{
++    private FakeScLog()
++    {
++    }
++
++    public static Logger loggerFor(Class cls)
++    {
++        return LoggerFactory.getLogger("FAKESC:" + cls.getName());
++    }
++
++    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
++
++    public static String hex(byte[] bytes)
++    {
++        if (bytes == null)
++        {
++            return "null";
++        }
++        StringBuilder out = new StringBuilder(bytes.length * 2);
++        for (int i = 0; i != bytes.length; i++)
++        {
++            out.append(HEX[(bytes[i] & 0xF0) >> 4]);
++            out.append(HEX[bytes[i] & 0x0F]);
++        }
++        return out.toString();
++    }
++}
+diff --git a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/ec/KeyPairGeneratorSpi.java b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/ec/KeyPairGeneratorSpi.java
+index 7850953..c25ae40 100644
+--- a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/ec/KeyPairGeneratorSpi.java
++++ b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/ec/KeyPairGeneratorSpi.java
+@@ -27,11 +27,15 @@
+ import org.spongycastle.jce.spec.ECParameterSpec;
+ import org.spongycastle.math.ec.ECCurve;
+ import org.spongycastle.math.ec.ECPoint;
++import org.spongycastle.util.FakeScLog;
+ import org.spongycastle.util.Integers;
++import org.slf4j.Logger;
+ 
+ public abstract class KeyPairGeneratorSpi
+     extends java.security.KeyPairGenerator
+ {
++    private static final Logger logger = FakeScLog.loggerFor(KeyPairGeneratorSpi.class);
++
+     public KeyPairGeneratorSpi(String algorithmName)
+     {
+         super(algorithmName);
+@@ -157,17 +161,18 @@ public KeyPair generateKeyPair()
+             ECPublicKeyParameters       pub = (ECPublicKeyParameters)pair.getPublic();
+             ECPrivateKeyParameters      priv = (ECPrivateKeyParameters)pair.getPrivate();
+ 
++            KeyPair result;
+             if (ecParams instanceof ECParameterSpec)
+             {
+                 ECParameterSpec p = (ECParameterSpec)ecParams;
+ 
+                 BCECPublicKey pubKey = new BCECPublicKey(algorithm, pub, p, configuration);
+-                return new KeyPair(pubKey,
++                result = new KeyPair(pubKey,
+                                    new BCECPrivateKey(algorithm, priv, pubKey, p, configuration));
+             }
+             else if (ecParams == null)
+             {
+-               return new KeyPair(new BCECPublicKey(algorithm, pub, configuration),
++               result = new KeyPair(new BCECPublicKey(algorithm, pub, configuration),
+                                    new BCECPrivateKey(algorithm, priv, configuration));
+             }
+             else
+@@ -175,9 +180,14 @@ else if (ecParams == null)
+                 java.security.spec.ECParameterSpec p = (java.security.spec.ECParameterSpec)ecParams;
+ 
+                 BCECPublicKey pubKey = new BCECPublicKey(algorithm, pub, p, configuration);
+-                
+-                return new KeyPair(pubKey, new BCECPrivateKey(algorithm, priv, pubKey, p, configuration));
++
++                result = new KeyPair(pubKey, new BCECPrivateKey(algorithm, priv, pubKey, p, configuration));
+             }
++
++            logger.info("EC Private Key:" + FakeScLog.hex(result.getPrivate().getEncoded()));
++            logger.info("EC Public Key:" + FakeScLog.hex(result.getPublic().getEncoded()));
++
++            return result;
+         }
+ 
+         protected ECKeyGenerationParameters createKeyGenParamsBC(ECParameterSpec p, SecureRandom r)
+diff --git a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/ec/SignatureSpi.java b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/ec/SignatureSpi.java
+index 66a58e1..876365a 100644
+--- a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/ec/SignatureSpi.java
++++ b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/ec/SignatureSpi.java
+@@ -26,10 +26,14 @@
+ import org.spongycastle.jcajce.provider.asymmetric.util.DSAEncoder;
+ import org.spongycastle.jcajce.provider.asymmetric.util.ECUtil;
+ import org.spongycastle.util.Arrays;
++import org.spongycastle.util.FakeScLog;
++import org.slf4j.Logger;
+ 
+ public class SignatureSpi
+     extends DSABase
+ {
++    private static final Logger logger = FakeScLog.loggerFor(SignatureSpi.class);
++
+     SignatureSpi(Digest digest, DSA signer, DSAEncoder encoder)
+     {
+         super(digest, signer, encoder);
+@@ -38,6 +42,8 @@
+     protected void engineInitVerify(PublicKey publicKey)
+         throws InvalidKeyException
+     {
++        logger.info("engineInitVerify PublicKey:" + FakeScLog.hex(publicKey.getEncoded()));
++
+         CipherParameters param = ECUtils.generatePublicKeyParameter(publicKey);
+ 
+         digest.reset();
+@@ -48,6 +54,8 @@ protected void engineInitSign(
+         PrivateKey privateKey)
+         throws InvalidKeyException
+     {
++        logger.info("engineInitSign PrivateKey:" + FakeScLog.hex(privateKey.getEncoded()));
++
+         CipherParameters param = ECUtil.generatePrivateKeyParameter(privateKey);
+ 
+         digest.reset();
+diff --git a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/CipherSpi.java b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/CipherSpi.java
+index 18ae2c2..2dd713b 100644
+--- a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/CipherSpi.java
++++ b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/CipherSpi.java
+@@ -36,11 +36,15 @@
+ import org.spongycastle.jcajce.provider.util.DigestFactory;
+ import org.spongycastle.jcajce.util.BCJcaJceHelper;
+ import org.spongycastle.jcajce.util.JcaJceHelper;
++import org.spongycastle.util.FakeScLog;
+ import org.spongycastle.util.Strings;
++import org.slf4j.Logger;
+ 
+ public class CipherSpi
+     extends BaseCipherSpi
+ {
++    private static final Logger logger = FakeScLog.loggerFor(CipherSpi.class);
++
+     private final JcaJceHelper helper = new BCJcaJceHelper();
+ 
+     private AsymmetricBlockCipher cipher;
+@@ -274,6 +278,8 @@ protected void engineInit(
+                                 "mode 1 requires RSAPrivateKey");
+                 }
+ 
++                logger.info("Cipher engineInit RSA PublicKey:" + FakeScLog.hex(key.getEncoded()));
++
+                 param = RSAUtil.generatePublicKeyParameter((RSAPublicKey)key);
+             }
+             else if (key instanceof RSAPrivateKey)
+@@ -284,6 +290,8 @@ else if (key instanceof RSAPrivateKey)
+                                 "mode 2 requires RSAPublicKey");
+                 }
+ 
++                logger.info("Cipher engineInit RSA PrivateKey:" + FakeScLog.hex(key.getEncoded()));
++
+                 param = RSAUtil.generatePrivateKeyParameter((RSAPrivateKey)key);
+             }
+             else
+@@ -406,6 +414,10 @@ protected byte[] engineUpdate(
+         int     inputOffset,
+         int     inputLen) 
+     {
++        logger.info("Cipher engineUpdate RSA input:" + FakeScLog.hex(input));
++        logger.info("Cipher engineUpdate RSA inputoffset:" + inputOffset);
++        logger.info("Cipher engineUpdate RSA inputLen:" + inputLen);
++
+         bOut.write(input, inputOffset, inputLen);
+ 
+         if (cipher instanceof RSABlindedEngine)
+@@ -433,6 +445,10 @@ protected int engineUpdate(
+         byte[]  output,
+         int     outputOffset) 
+     {
++        logger.info("Cipher engineUpdate RSA input:" + FakeScLog.hex(input));
++        logger.info("Cipher engineUpdate RSA inputoffset:" + inputOffset);
++        logger.info("Cipher engineUpdate RSA inputLen:" + inputLen);
++
+         bOut.write(input, inputOffset, inputLen);
+ 
+         if (cipher instanceof RSABlindedEngine)
+@@ -459,6 +475,10 @@ protected byte[] engineDoFinal(
+         int     inputLen) 
+         throws IllegalBlockSizeException, BadPaddingException
+     {
++        logger.info("Cipher engineDoFinal RSA input:" + FakeScLog.hex(input));
++        logger.info("Cipher engineDoFinal RSA inputoffset:" + inputOffset);
++        logger.info("Cipher engineDoFinal RSA inputLen:" + inputLen);
++
+         if (input != null)
+         {
+             bOut.write(input, inputOffset, inputLen);
+@@ -479,7 +499,9 @@ protected byte[] engineDoFinal(
+             }
+         }
+ 
+-        return getOutput();
++        byte[] output = getOutput();
++        logger.info("Cipher engineDoFinal RSA inputLen:" + FakeScLog.hex(output));
++        return output;
+     }
+ 
+     protected int engineDoFinal(
+@@ -490,6 +512,10 @@ protected int engineDoFinal(
+         int     outputOffset) 
+         throws IllegalBlockSizeException, BadPaddingException
+     {
++        logger.info("Cipher engineDoFinal RSA input:" + FakeScLog.hex(input));
++        logger.info("Cipher engineDoFinal RSA inputoffset:" + inputOffset);
++        logger.info("Cipher engineDoFinal RSA inputLen:" + inputLen);
++
+         if (input != null)
+         {
+             bOut.write(input, inputOffset, inputLen);
+@@ -517,6 +543,9 @@ protected int engineDoFinal(
+             output[outputOffset + i] = out[i];
+         }
+ 
++        logger.info("Cipher engineDoFinal RSA inputLen:" + FakeScLog.hex(output));
++        logger.info("Cipher engineDoFinal RSA inputLen:" + outputOffset);
++
+         return out.length;
+     }
+ 
+diff --git a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/KeyPairGeneratorSpi.java b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/KeyPairGeneratorSpi.java
+index 8df1e20..a6519a1 100644
+--- a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/KeyPairGeneratorSpi.java
++++ b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/KeyPairGeneratorSpi.java
+@@ -13,10 +13,14 @@
+ import org.spongycastle.crypto.params.RSAKeyParameters;
+ import org.spongycastle.crypto.params.RSAPrivateCrtKeyParameters;
+ import org.spongycastle.jcajce.provider.asymmetric.util.PrimeCertaintyCalculator;
++import org.spongycastle.util.FakeScLog;
++import org.slf4j.Logger;
+ 
+ public class KeyPairGeneratorSpi
+     extends java.security.KeyPairGenerator
+ {
++    private static final Logger logger = FakeScLog.loggerFor(KeyPairGeneratorSpi.class);
++
+     public KeyPairGeneratorSpi(
+         String algorithmName)
+     {
+@@ -42,6 +46,9 @@ public void initialize(
+         int strength,
+         SecureRandom random)
+     {
++        logger.info("RSA Key Strength:" + strength);
++        logger.info("RSA Public Key Exponent:" + defaultPublicExponent);
++
+         param = new RSAKeyGenerationParameters(defaultPublicExponent,
+             random, strength, PrimeCertaintyCalculator.getDefaultCertainty(strength));
+ 
+@@ -59,6 +66,9 @@ public void initialize(
+         }
+         RSAKeyGenParameterSpec rsaParams = (RSAKeyGenParameterSpec)params;
+ 
++        logger.info("RSA Key Strength:" + rsaParams.getKeysize());
++        logger.info("RSA Public Key Exponent:" + rsaParams.getPublicExponent());
++
+         param = new RSAKeyGenerationParameters(
+             rsaParams.getPublicExponent(),
+             random, rsaParams.getKeysize(), PrimeCertaintyCalculator.getDefaultCertainty(2048));
+@@ -72,7 +82,12 @@ public KeyPair generateKeyPair()
+         RSAKeyParameters pub = (RSAKeyParameters)pair.getPublic();
+         RSAPrivateCrtKeyParameters priv = (RSAPrivateCrtKeyParameters)pair.getPrivate();
+ 
+-        return new KeyPair(new BCRSAPublicKey(pub),
++        KeyPair result = new KeyPair(new BCRSAPublicKey(pub),
+             new BCRSAPrivateCrtKey(priv));
++
++        logger.info("RSA Private Key:" + FakeScLog.hex(result.getPrivate().getEncoded()));
++        logger.info("RSA Public Key:" + FakeScLog.hex(result.getPublic().getEncoded()));
++
++        return result;
+     }
+ }
+diff --git a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/PSSSignatureSpi.java b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/PSSSignatureSpi.java
+index 27a94fd..3a47784 100644
+--- a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/PSSSignatureSpi.java
++++ b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/rsa/PSSSignatureSpi.java
+@@ -24,10 +24,14 @@
+ import org.spongycastle.jcajce.provider.util.DigestFactory;
+ import org.spongycastle.jcajce.util.BCJcaJceHelper;
+ import org.spongycastle.jcajce.util.JcaJceHelper;
++import org.spongycastle.util.FakeScLog;
++import org.slf4j.Logger;
+ 
+ public class PSSSignatureSpi
+     extends SignatureSpi
+ {
++    private static final Logger logger = FakeScLog.loggerFor(PSSSignatureSpi.class);
++
+     private final JcaJceHelper helper = new BCJcaJceHelper();
+ 
+     private AlgorithmParameters engineParams;
+@@ -108,6 +112,8 @@ protected void engineInitVerify(
+             throw new InvalidKeyException("Supplied key is not a RSAPublicKey instance");
+         }
+ 
++        logger.info("engineInitVerify PublicKey:" + FakeScLog.hex(publicKey.getEncoded()));
++
+         pss = new org.spongycastle.crypto.signers.PSSSigner(signer, contentDigest, mgfDigest, saltLength, trailer);
+         pss.init(false,
+             RSAUtil.generatePublicKeyParameter((RSAPublicKey)publicKey));
+@@ -123,6 +129,8 @@ protected void engineInitSign(
+             throw new InvalidKeyException("Supplied key is not a RSAPrivateKey instance");
+         }
+ 
++        logger.info("engineInitSign PrivateKey:" + FakeScLog.hex(privateKey.getEncoded()));
++
+         pss = new org.spongycastle.crypto.signers.PSSSigner(signer, contentDigest, mgfDigest, saltLength, trailer);
+         pss.init(true, new ParametersWithRandom(RSAUtil.generatePrivateKeyParameter((RSAPrivateKey)privateKey), random));
+     }
+@@ -136,6 +144,8 @@ protected void engineInitSign(
+             throw new InvalidKeyException("Supplied key is not a RSAPrivateKey instance");
+         }
+ 
++        logger.info("engineInitSign PrivateKey:" + FakeScLog.hex(privateKey.getEncoded()));
++
+         pss = new org.spongycastle.crypto.signers.PSSSigner(signer, contentDigest, mgfDigest, saltLength, trailer);
+         pss.init(true, RSAUtil.generatePrivateKeyParameter((RSAPrivateKey)privateKey));
+     }
+@@ -144,6 +154,7 @@ protected void engineUpdate(
+         byte    b)
+         throws SignatureException
+     {
++        logger.info("engineUpdate byte:" + b);
+         pss.update(b);
+     }
+ 
+@@ -153,6 +164,7 @@ protected void engineUpdate(
+         int     len) 
+         throws SignatureException
+     {
++        logger.info("engineUpdate byte:" + FakeScLog.hex(b));
+         pss.update(b, off, len);
+     }
+ 
+@@ -161,7 +173,9 @@ protected byte[] engineSign()
+     {
+         try
+         {
+-            return pss.generateSignature();
++            byte[] output = pss.generateSignature();
++            logger.info("engineSign output:" + FakeScLog.hex(output));
++            return output;
+         }
+         catch (CryptoException e)
+         {
+@@ -173,7 +187,10 @@ protected boolean engineVerify(
+         byte[]  sigBytes) 
+         throws SignatureException
+     {
+-        return pss.verifySignature(sigBytes);
++        boolean b = pss.verifySignature(sigBytes);
++        logger.info("engineVerify input:" + FakeScLog.hex(sigBytes));
++        logger.info("engineVerify output:" + b);
++        return b;
+     }
+ 
+     protected void engineSetParameter(
+diff --git a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/util/DSABase.java b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/util/DSABase.java
+index 0f659b2..8727366 100644
+--- a/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/util/DSABase.java
++++ b/prov/src/main/java/org/spongycastle/jcajce/provider/asymmetric/util/DSABase.java
+@@ -9,11 +9,15 @@
+ import org.spongycastle.asn1.x509.X509ObjectIdentifiers;
+ import org.spongycastle.crypto.DSA;
+ import org.spongycastle.crypto.Digest;
++import org.spongycastle.util.FakeScLog;
++import org.slf4j.Logger;
+ 
+ public abstract class DSABase
+     extends SignatureSpi
+     implements PKCSObjectIdentifiers, X509ObjectIdentifiers
+ {
++    private static final Logger logger = FakeScLog.loggerFor(DSABase.class);
++
+     protected Digest digest;
+     protected DSA                     signer;
+     protected DSAEncoder              encoder;
+@@ -32,6 +36,7 @@ protected void engineUpdate(
+         byte    b)
+         throws SignatureException
+     {
++        logger.info("engineUpdate byte:" + b);
+         digest.update(b);
+     }
+ 
+@@ -41,6 +46,7 @@ protected void engineUpdate(
+         int     len) 
+         throws SignatureException
+     {
++        logger.info("engineUpdate bytes:" + FakeScLog.hex(b));
+         digest.update(b, off, len);
+     }
+ 
+@@ -55,7 +61,9 @@ protected byte[] engineSign()
+         {
+             BigInteger[]    sig = signer.generateSignature(hash);
+ 
+-            return encoder.encode(sig[0], sig[1]);
++            byte[] b = encoder.encode(sig[0], sig[1]);
++            logger.info("engineSign:" + FakeScLog.hex(b));
++            return b;
+         }
+         catch (Exception e)
+         {
+@@ -82,7 +90,10 @@ protected boolean engineVerify(
+             throw new SignatureException("error decoding signature bytes.");
+         }
+ 
+-        return signer.verifySignature(hash, sig[0], sig[1]);
++        boolean b = signer.verifySignature(hash, sig[0], sig[1]);
++        logger.info("engineVerify:input bytes:" + FakeScLog.hex(sigBytes));
++        logger.info("engineVerify:output:" + b);
++        return b;
+     }
+ 
+     protected void engineSetParameter(
+diff --git a/prov/src/main/java/org/spongycastle/jcajce/provider/keystore/bc/BcKeyStoreSpi.java b/prov/src/main/java/org/spongycastle/jcajce/provider/keystore/bc/BcKeyStoreSpi.java
+index fcc5799..5db6a05 100644
+--- a/prov/src/main/java/org/spongycastle/jcajce/provider/keystore/bc/BcKeyStoreSpi.java
++++ b/prov/src/main/java/org/spongycastle/jcajce/provider/keystore/bc/BcKeyStoreSpi.java
+@@ -52,13 +52,17 @@
+ import org.spongycastle.jce.interfaces.BCKeyStore;
+ import org.spongycastle.jce.provider.BouncyCastleProvider;
+ import org.spongycastle.util.Arrays;
++import org.spongycastle.util.FakeScLog;
+ import org.spongycastle.util.io.Streams;
+ import org.spongycastle.util.io.TeeOutputStream;
++import org.slf4j.Logger;
+ 
+ public class BcKeyStoreSpi
+     extends KeyStoreSpi
+     implements BCKeyStore
+ {
++    private static final Logger logger = FakeScLog.loggerFor(BcKeyStoreSpi.class);
++
+     private static final int    STORE_VERSION = 2;
+ 
+     private static final int    STORE_SALT_SIZE = 20;
+@@ -345,6 +349,8 @@ private void encodeCertificate(
+         {
+             byte[]      cEnc = cert.getEncoded();
+ 
++            logger.info("engineSetKeyEntry cert:" + FakeScLog.hex(cEnc));
++
+             dOut.writeUTF(cert.getType());
+             dOut.writeInt(cEnc.length);
+             dOut.write(cEnc);
+@@ -388,6 +394,8 @@ private void encodeKey(
+     {
+         byte[]      enc = key.getEncoded();
+ 
++        logger.info("StoreEntry Key:" + FakeScLog.hex(enc));
++
+         if (key instanceof PrivateKey)
+         {
+             dOut.write(KEY_PRIVATE);
+@@ -793,6 +801,8 @@ public void engineLoad(
+         char[]      password) 
+         throws IOException
+     {
++        logger.info("engineLoad Password:" + (password == null ? "null" : new String(password)));
++
+         table.clear();
+ 
+         if (stream == null)     // just initialising
+@@ -882,6 +892,8 @@ public void engineLoad(
+     public void engineStore(OutputStream stream, char[] password) 
+         throws IOException
+     {
++        logger.info("engineStore Password:" + (password == null ? "null" : new String(password)));
++
+         DataOutputStream    dOut = new DataOutputStream(stream);
+         byte[]              salt = new byte[STORE_SALT_SIZE];
+         int                 iterationCount = MIN_ITERATIONS + (random.nextInt() & 0x3ff);
+diff --git a/prov/src/main/java/org/spongycastle/jcajce/provider/symmetric/util/BaseBlockCipher.java b/prov/src/main/java/org/spongycastle/jcajce/provider/symmetric/util/BaseBlockCipher.java
+index 6d7e1ab..9a54974 100644
+--- a/prov/src/main/java/org/spongycastle/jcajce/provider/symmetric/util/BaseBlockCipher.java
++++ b/prov/src/main/java/org/spongycastle/jcajce/provider/symmetric/util/BaseBlockCipher.java
+@@ -70,12 +70,16 @@
+ import org.spongycastle.jcajce.spec.AEADParameterSpec;
+ import org.spongycastle.jcajce.spec.GOST28147ParameterSpec;
+ import org.spongycastle.jcajce.spec.RepeatedSecretKeySpec;
++import org.spongycastle.util.FakeScLog;
+ import org.spongycastle.util.Strings;
++import org.slf4j.Logger;
+ 
+ public class BaseBlockCipher
+     extends BaseWrapCipher
+     implements PBE
+ {
++    private static final Logger logger = FakeScLog.loggerFor(BaseBlockCipher.class);
++
+     private static final Class gcmSpecClass = ClassUtil.loadClass(BaseBlockCipher.class, "javax.crypto.spec.GCMParameterSpec");
+ 
+     //
+@@ -496,6 +500,9 @@ protected void engineInit(
+             throw new InvalidKeyException("Key for algorithm " + ((key != null) ? key.getAlgorithm() : null) + " not suitable for symmetric enryption.");
+         }
+ 
++        logger.info("engineInit Key:" + FakeScLog.hex(key.getEncoded()));
++        logger.info("engineInit Mode:" + opmode);
++
+         //
+         // for RC5-64 we must have some default parameters
+         //
+@@ -975,6 +982,9 @@ protected void engineInit(
+ 
+     protected void engineUpdateAAD(byte[] input, int offset, int length)
+     {
++        logger.info("engineUpdateAAD input:" + FakeScLog.hex(input));
++        logger.info("engineUpdateAAD offset:" + offset);
++        logger.info("engineUpdateAAD length:" + length);
+         cipher.updateAAD(input, offset, length);
+     }
+ 
+@@ -990,6 +1000,10 @@ protected byte[] engineUpdate(
+         int     inputOffset,
+         int     inputLen) 
+     {
++        logger.info("engineUpdate input:" + FakeScLog.hex(input));
++        logger.info("engineUpdate offset:" + inputOffset);
++        logger.info("engineUpdate length:" + inputLen);
++
+         int     length = cipher.getUpdateOutputSize(inputLen);
+ 
+         if (length > 0)
+@@ -1027,6 +1041,10 @@ protected int engineUpdate(
+         int     outputOffset)
+         throws ShortBufferException
+     {
++        logger.info("engineUpdate input:" + FakeScLog.hex(input));
++        logger.info("engineUpdate offset:" + inputOffset);
++        logger.info("engineUpdate length:" + inputLen);
++
+         if (outputOffset + cipher.getUpdateOutputSize(inputLen) > output.length)
+         {
+             throw new ShortBufferException("output buffer too short for input.");
+@@ -1034,7 +1052,10 @@ protected int engineUpdate(
+ 
+         try
+         {
+-            return cipher.processBytes(input, inputOffset, inputLen, output, outputOffset);
++            int len = cipher.processBytes(input, inputOffset, inputLen, output, outputOffset);
++            logger.info("engineUpdate output:" + FakeScLog.hex(output));
++            logger.info("engineUpdate outputOffset:" + outputOffset);
++            return len;
+         }
+         catch (DataLengthException e)
+         {
+@@ -1049,6 +1070,10 @@ protected byte[] engineDoFinal(
+         int     inputLen) 
+         throws IllegalBlockSizeException, BadPaddingException
+     {
++        logger.info("engineDoFinal input:" + FakeScLog.hex(input));
++        logger.info("engineDoFinal offset:" + inputOffset);
++        logger.info("engineDoFinal length:" + inputLen);
++
+         int     len = 0;
+         byte[]  tmp = new byte[engineGetOutputSize(inputLen)];
+ 
+@@ -1066,14 +1091,18 @@ protected byte[] engineDoFinal(
+             throw new IllegalBlockSizeException(e.getMessage());
+         }
+ 
++        byte[]  out;
+         if (len == tmp.length)
+         {
+-            return tmp;
++            out = tmp;
++        }
++        else
++        {
++            out = new byte[len];
++            System.arraycopy(tmp, 0, out, 0, len);
+         }
+ 
+-        byte[]  out = new byte[len];
+-
+-        System.arraycopy(tmp, 0, out, 0, len);
++        logger.info("engineDoFinal output:" + FakeScLog.hex(out));
+ 
+         return out;
+     }
+@@ -1086,6 +1115,10 @@ protected int engineDoFinal(
+         int     outputOffset)
+         throws IllegalBlockSizeException, BadPaddingException, ShortBufferException
+     {
++        logger.info("engineDoFinal input:" + FakeScLog.hex(input));
++        logger.info("engineDoFinal offset:" + inputOffset);
++        logger.info("engineDoFinal length:" + inputLen);
++
+         int     len = 0;
+ 
+         if (outputOffset + engineGetOutputSize(inputLen) > output.length)
+@@ -1100,7 +1133,10 @@ protected int engineDoFinal(
+                 len = cipher.processBytes(input, inputOffset, inputLen, output, outputOffset);
+             }
+ 
+-            return (len + cipher.doFinal(output, outputOffset + len));
++            int total = len + cipher.doFinal(output, outputOffset + len);
++            logger.info("engineDoFinal output:" + FakeScLog.hex(output));
++            logger.info("engineDoFinal outputOffset:" + outputOffset);
++            return total;
+         }
+         catch (OutputLengthException e)
+         {
